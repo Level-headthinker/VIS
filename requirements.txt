@@ -1,0 +1,15 @@
+# ── Web framework ───────────────────────────────────────────
+fastapi
+uvicorn[standard]
+python-multipart        # file uploads (audio)
+pydantic
+pydantic-settings
+python-dotenv
+
+# ── Providers ───────────────────────────────────────────────
+groq                    # Whisper STT + LLM
+httpx                   # Deepgram TTS + WhatsApp Cloud API calls
+
+# ── Dev / test ──────────────────────────────────────────────
+pytest
+pytest-asyncio

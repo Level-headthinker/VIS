@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+.env
+*.local
+
+# audio scratch / generated samples
+*.ogg
+*.mp3
+*.wav
+!samples/*.wav        # keep checked-in test fixtures
+tmp/
+out/

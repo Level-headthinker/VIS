@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VIS · Talk to it</title>
+<style>
+  :root { --bg:#0f1117; --card:#1a1d27; --accent:#5b8cff; --accent2:#ff5b6e; --text:#e7e9ee; --muted:#8a90a2; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+         background:var(--bg); color:var(--text); display:flex; min-height:100vh;
+         align-items:center; justify-content:center; padding:24px; }
+  .card { background:var(--card); width:100%; max-width:560px; border-radius:18px;
+          padding:28px; box-shadow:0 20px 60px rgba(0,0,0,.45); }
+  h1 { margin:0 0 4px; font-size:20px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:22px; }
+  .mic { width:120px; height:120px; border-radius:50%; border:none; cursor:pointer;
+         background:var(--accent); color:#fff; font-size:15px; font-weight:600;
+         display:flex; align-items:center; justify-content:center; margin:8px auto 4px;
+         transition:transform .1s, background .2s; }
+  .mic:hover { transform:scale(1.04); }
+  .mic.rec { background:var(--accent2); animation:pulse 1.2s infinite; }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(255,91,110,.5)} 70%{box-shadow:0 0 0 22px rgba(255,91,110,0)} 100%{box-shadow:0 0 0 0 rgba(255,91,110,0)} }
+  .status { text-align:center; color:var(--muted); font-size:13px; min-height:20px; margin-bottom:18px; }
+  .row { background:#11141d; border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+  .label { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin-bottom:6px; }
+  .val { font-size:15px; line-height:1.5; white-space:pre-wrap; min-height:20px; }
+  .meta { display:flex; gap:14px; font-size:12px; color:var(--muted); margin-top:6px; flex-wrap:wrap; }
+  .pill { background:#11141d; border:1px solid #262a36; border-radius:999px; padding:3px 10px; }
+  .field { width:100%; background:#11141d; border:1px solid #262a36; color:var(--text);
+           border-radius:10px; padding:10px 12px; font-size:13px; margin-bottom:16px; resize:vertical; }
+  audio { width:100%; margin-top:8px; }
+  .err { color:var(--accent2); font-size:13px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>🎙️ Talk to VIS</h1>
+    <div class="sub">Click the mic, speak (English / Roman Urdu / Urdu) for 2–3s, click Stop — it replies out loud.</div>
+
+    <textarea id="prompt" class="field" rows="2"
+      placeholder="Assistant persona (optional)">You are a friendly clinic receptionist. Keep replies under 35 words, spoken plainly.</textarea>
+
+    <button id="mic" class="mic">Click&nbsp;to&nbsp;talk</button>
+    <div id="status" class="status">Ready.</div>
+
+    <div class="row">
+      <div class="label">You said</div>
+      <div id="transcript" class="val">—</div>
+      <div class="meta"><span id="lang" class="pill" style="display:none"></span></div>
+    </div>
+    <div class="row">
+      <div class="label">Reply</div>
+      <div id="reply" class="val">—</div>
+      <audio id="player" controls style="display:none"></audio>
+    </div>
+    <div class="meta" id="timings"></div>
+
+    <div class="row" style="margin-top:16px">
+      <div class="label" style="display:flex; justify-content:space-between; align-items:center">
+        <span>Conversation</span>
+        <button id="reset" style="background:none;border:1px solid #262a36;color:var(--muted);
+          border-radius:8px;padding:3px 10px;font-size:11px;cursor:pointer">Reset</button>
+      </div>
+      <div id="convo" class="val" style="color:var(--muted)">No turns yet — it now remembers context across turns.</div>
+    </div>
+  </div>
+
+<script>
+const micBtn = document.getElementById('mic');
+const statusEl = document.getElementById('status');
+const transcriptEl = document.getElementById('transcript');
+const replyEl = document.getElementById('reply');
+const langEl = document.getElementById('lang');
+const player = document.getElementById('player');
+const timingsEl = document.getElementById('timings');
+const promptEl = document.getElementById('prompt');
+const convoEl = document.getElementById('convo');
+const resetBtn = document.getElementById('reset');
+
+let mediaRecorder, chunks = [], recording = false, startedAt = 0, mimeType = '';
+let history = [];   // [{role:'user'|'assistant', content}] — sent on every turn
+
+function renderConvo() {
+  if (!history.length) { convoEl.textContent = 'No turns yet — it now remembers context across turns.'; return; }
+  convoEl.innerHTML = history.map(m =>
+    '<div style="margin:4px 0"><b style="color:' +
+    (m.role === 'user' ? 'var(--accent)' : 'var(--accent2)') + '">' +
+    (m.role === 'user' ? 'You' : 'Bot') + ':</b> ' +
+    m.content.replace(/</g, '&lt;') + '</div>'
+  ).join('');
+}
+
+resetBtn.addEventListener('click', () => {
+  history = [];
+  renderConvo();
+  statusEl.textContent = 'Conversation cleared.';
+});
+
+// Pick a container the browser can actually produce.
+function pickMime() {
+  const cands = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+  for (const c of cands) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(c)) return c;
+  }
+  return '';
+}
+
+// Click to START. Awaits the mic fully before flipping into "recording" —
+// no race between getUserMedia and the user releasing a button.
+async function start() {
+  micBtn.disabled = true;
+  statusEl.textContent = 'Getting mic…';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    mimeType = pickMime();
+    mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    chunks = [];
+    mediaRecorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    mediaRecorder.onstop = () => { stream.getTracks().forEach(t => t.stop()); send(); };
+    mediaRecorder.start();                  // single chunk, emitted on stop
+    recording = true;
+    startedAt = Date.now();
+    micBtn.classList.add('rec');
+    micBtn.textContent = 'Stop';
+    statusEl.textContent = '🔴 Recording… click Stop when done.';
+  } catch (err) {
+    statusEl.innerHTML = '<span class="err">Mic blocked: ' + err.message + '</span>';
+  } finally {
+    micBtn.disabled = false;
+  }
+}
+
+// Click to STOP.
+function stop() {
+  if (!recording) return;
+  recording = false;
+  micBtn.classList.remove('rec');
+  micBtn.textContent = 'Click to talk';
+  statusEl.textContent = 'Thinking…';
+  mediaRecorder.stop();
+}
+
+async function send() {
+  const secs = ((Date.now() - startedAt) / 1000).toFixed(1);
+  const blob = new Blob(chunks, { type: mimeType || 'audio/webm' });
+  const kb = (blob.size / 1024).toFixed(0);
+
+  if (blob.size < 2000 || secs < 0.4) {
+    statusEl.innerHTML = '<span class="err">Only ' + secs + 's / ' + kb +
+      'KB captured — too short. Click, speak for 2–3s, then Stop.</span>';
+    return;
+  }
+  statusEl.textContent = 'Sent ' + secs + 's (' + kb + 'KB), transcribing…';
+
+  const ext = (mimeType.includes('mp4') ? 'mp4' : mimeType.includes('ogg') ? 'ogg' : 'webm');
+  const fd = new FormData();
+  fd.append('file', blob, 'speech.' + ext);
+  fd.append('system_prompt', promptEl.value || '');
+  fd.append('history', JSON.stringify(history));   // send memory of prior turns
+  fd.append('want_audio', 'true');
+
+  try {
+    const res = await fetch('/voice/process', { method: 'POST', body: fd });
+    if (!res.ok) {
+      statusEl.innerHTML = '<span class="err">Server error ' + res.status + ' — check API keys in .env</span>';
+      return;
+    }
+    const data = await res.json();
+    transcriptEl.textContent = data.transcript || '(nothing heard)';
+    replyEl.textContent = data.reply_text || '(no reply)';
+    if (data.language) { langEl.style.display = 'inline-block'; langEl.textContent = data.language; }
+
+    // Grow the conversation memory (only on a real exchange).
+    if (data.transcript && data.reply_text) {
+      history.push({ role: 'user', content: data.transcript });
+      history.push({ role: 'assistant', content: data.reply_text });
+      if (history.length > 20) history = history.slice(-20);   // cap context
+      renderConvo();
+    }
+
+    if (data.audio_base64) {
+      player.src = 'data:' + (data.audio_mime || 'audio/mpeg') + ';base64,' + data.audio_base64;
+      player.style.display = 'block';
+      player.play().catch(() => {});
+    }
+    const t = data.timings_ms || {};
+    timingsEl.innerHTML = Object.entries(t)
+      .map(([k, v]) => '<span class="pill">' + k + ': ' + v + 'ms</span>').join('');
+    statusEl.textContent = 'Done. Click to continue the conversation.';
+  } catch (err) {
+    statusEl.innerHTML = '<span class="err">' + err.message + '</span>';
+  }
+}
+
+// Click-to-toggle (reliable on desktop + mobile; no async race)
+micBtn.addEventListener('click', () => recording ? stop() : start());
+</script>
+</body>
+</html>

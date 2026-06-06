@@ -1,0 +1,8 @@
+# Real-time phone/voice agent (LiveKit). Heavier than the WhatsApp service —
+# kept separate so the FastAPI app stays lightweight. Install with:
+#   pip install -r requirements-agent.txt
+livekit-agents
+livekit-plugins-deepgram      # streaming STT (Nova) + TTS (Aura)
+livekit-plugins-openai        # Groq LLM via openai.LLM.with_groq(...)
+livekit-plugins-silero        # voice activity detection (turn-taking)
+python-dotenv
