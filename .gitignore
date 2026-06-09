@@ -16,3 +16,6 @@ env/
 !samples/*.wav        # keep checked-in test fixtures
 tmp/
 out/
+
+# runtime logs
+*.log

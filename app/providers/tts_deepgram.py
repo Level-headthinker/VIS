@@ -26,10 +26,21 @@ class DeepgramTTS(TTSProvider):
         self._model = model or settings.TTS_MODEL
 
     async def synthesize(
-        self, text: str, *, voice: str | None = None, language: str = ""
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        language: str = "",
+        audio_format: str = "",
     ) -> Audio:
         model = voice or self._model
-        params = {"model": model, "encoding": "mp3"}
+        # "ogg_opus" → a WhatsApp-native voice note; default → mp3.
+        if audio_format == "ogg_opus":
+            params = {"model": model, "encoding": "opus", "container": "ogg"}
+            mime = "audio/ogg"
+        else:
+            params = {"model": model, "encoding": "mp3"}
+            mime = "audio/mpeg"
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.post(
                 _SPEAK_URL,
@@ -41,4 +52,4 @@ class DeepgramTTS(TTSProvider):
                 json={"text": text},
             )
         resp.raise_for_status()
-        return Audio(data=resp.content, mime_type="audio/mpeg")
+        return Audio(data=resp.content, mime_type=mime)

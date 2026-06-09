@@ -34,7 +34,12 @@ class ElevenLabsTTS(TTSProvider):
         self._voice = voice_id or settings.ELEVENLABS_VOICE_ID
 
     async def synthesize(
-        self, text: str, *, voice: str | None = None, language: str = ""
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        language: str = "",
+        audio_format: str = "",  # ElevenLabs path stays mp3; accepted for interface parity
     ) -> Audio:
         voice_id = voice or self._voice
         async with httpx.AsyncClient(timeout=30) as client:

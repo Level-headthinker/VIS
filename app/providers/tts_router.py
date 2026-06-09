@@ -26,8 +26,17 @@ class RoutingTTS(TTSProvider):
             self._eleven = ElevenLabsTTS()
 
     async def synthesize(
-        self, text: str, *, voice: str | None = None, language: str = ""
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        language: str = "",
+        audio_format: str = "",
     ) -> Audio:
         if language in ("ur", "ur-roman") and self._eleven is not None:
-            return await self._eleven.synthesize(text, voice=voice, language=language)
-        return await self._deepgram.synthesize(text, voice=voice, language=language)
+            return await self._eleven.synthesize(
+                text, voice=voice, language=language, audio_format=audio_format
+            )
+        return await self._deepgram.synthesize(
+            text, voice=voice, language=language, audio_format=audio_format
+        )

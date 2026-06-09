@@ -53,3 +53,36 @@ class SessionStore:
         stale = [k for k, s in self._data.items() if s.updated < cutoff]
         for k in stale:
             del self._data[k]
+
+
+class SeenStore:
+    """Remembers IDs we've already processed, to drop duplicates.
+
+    Meta redelivers a webhook if it doesn't get a fast 200 (and sometimes just
+    retries anyway). Without this, every retry would re-run STT→LLM→TTS and send
+    a second reply. We keep IDs for a short TTL — long enough to cover Meta's
+    retry window, short enough to stay tiny in memory.
+    """
+
+    def __init__(self, ttl_seconds: int = 600):
+        self._ttl = ttl_seconds
+        self._seen: dict[str, float] = {}
+        self._lock = threading.Lock()
+
+    def seen(self, key: str) -> bool:
+        """Return True if `key` was already recorded; otherwise record it now."""
+        if not key:
+            return False
+        now = time.time()
+        with self._lock:
+            self._evict(now)
+            if key in self._seen:
+                return True
+            self._seen[key] = now
+            return False
+
+    def _evict(self, now: float) -> None:
+        cutoff = now - self._ttl
+        stale = [k for k, t in self._seen.items() if t < cutoff]
+        for k in stale:
+            del self._seen[k]

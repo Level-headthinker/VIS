@@ -7,19 +7,33 @@ POST /voice/process      audio file + options        → full pipeline result
 The /process endpoint is the main one: upload a voice clip, get back the
 transcript, the assistant reply text, and (by default) the reply as audio
 (base64). Pass ``return=audio`` to stream raw audio bytes instead of JSON.
+
+Auth: if ``API_KEY`` is set, every endpoint here requires header ``X-API-Key``.
+Blank (default) leaves the surface open so the built-in /demo keeps working.
 """
 from __future__ import annotations
 
 import base64
 import json
+import logging
 
-from fastapi import APIRouter, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
 
+from app.config import settings
 from app.core.pipeline import VoiceRequest, run_pipeline
 from app.providers import get_stt, get_tts
 
-router = APIRouter(prefix="/voice", tags=["Voice"])
+logger = logging.getLogger(__name__)
+
+
+def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    """Gate the endpoint when API_KEY is configured; no-op when it's blank."""
+    if settings.API_KEY and x_api_key != settings.API_KEY:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+
+
+router = APIRouter(prefix="/voice", tags=["Voice"], dependencies=[Depends(require_api_key)])
 
 
 @router.post("/transcribe")
@@ -28,9 +42,13 @@ async def transcribe(
     language: str | None = Form(None),
 ):
     audio = await file.read()
-    result = await get_stt().transcribe(
-        audio, mime_type=file.content_type or "audio/ogg", language=language
-    )
+    try:
+        result = await get_stt().transcribe(
+            audio, mime_type=file.content_type or "audio/ogg", language=language
+        )
+    except Exception:
+        logger.exception("STT failed")
+        return JSONResponse(status_code=502, content={"error": "speech-to-text failed"})
     return {
         "transcript": result.text,
         "language": result.language,
@@ -39,8 +57,19 @@ async def transcribe(
 
 
 @router.post("/synthesize")
-async def synthesize(text: str = Form(...), voice: str | None = Form(None)):
-    audio = await get_tts().synthesize(text, voice=voice)
+async def synthesize(
+    text: str = Form(...),
+    voice: str | None = Form(None),
+    language: str = Form(""),         # lets the routing TTS pick an Urdu backend
+    audio_format: str = Form(""),     # "ogg_opus" → WhatsApp-native voice note; "" → mp3
+):
+    try:
+        audio = await get_tts().synthesize(
+            text, voice=voice, language=language, audio_format=audio_format
+        )
+    except Exception:
+        logger.exception("TTS failed")
+        return JSONResponse(status_code=502, content={"error": "text-to-speech failed"})
     return Response(content=audio.data, media_type=audio.mime_type)
 
 
@@ -59,6 +88,10 @@ async def process(
         return JSONResponse(
             status_code=400, content={"error": "history must be valid JSON"}
         )
+    if not isinstance(parsed_history, list):
+        return JSONResponse(
+            status_code=400, content={"error": "history must be a JSON array"}
+        )
 
     req = VoiceRequest(
         audio=await file.read(),
@@ -68,7 +101,11 @@ async def process(
         want_audio=want_audio or return_ == "audio",
         force_language=force_language,
     )
-    result = await run_pipeline(req)
+    try:
+        result = await run_pipeline(req)
+    except Exception:
+        logger.exception("pipeline failed")
+        return JSONResponse(status_code=502, content={"error": "voice pipeline failed"})
 
     if return_ == "audio":
         if not result.audio:

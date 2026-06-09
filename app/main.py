@@ -5,6 +5,7 @@ Run locally:
 
 Then open http://127.0.0.1:8080/docs for an interactive console.
 """
+import logging
 import pathlib
 
 from fastapi import FastAPI
@@ -14,6 +15,11 @@ from fastapi.responses import FileResponse
 from app import __version__
 from app.config import settings
 from app.routers import health, voice, whatsapp
+
+logging.basicConfig(
+    level=getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO),
+    format="%(asctime)s %(levelname)s %(name)s — %(message)s",
+)
 
 _STATIC = pathlib.Path(__file__).parent / "static"
 

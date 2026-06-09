@@ -73,10 +73,18 @@ class TTSProvider(ABC):
 
     ``language`` is the detected code (en / ur-roman / ur). Single-vendor
     providers may ignore it; the routing provider uses it to pick a backend.
+    ``audio_format`` is an optional container hint — "" for the provider default
+    (mp3), or "ogg_opus" for a WhatsApp-native voice note. Providers that can't
+    honour it fall back to their default and report the real mime on ``Audio``.
     """
 
     @abstractmethod
     async def synthesize(
-        self, text: str, *, voice: str | None = None, language: str = ""
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        language: str = "",
+        audio_format: str = "",
     ) -> Audio:
         ...

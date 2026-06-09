@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     META_PHONE_NUMBER_ID: str = ""
     META_ACCESS_TOKEN: str = ""
     META_VERIFY_TOKEN: str = "vis_verify"
+    # App Secret from Meta → App Settings → Basic. When set, every incoming
+    # webhook POST is HMAC-verified (X-Hub-Signature-256); blank → skip (demo).
+    META_APP_SECRET: str = ""
     WHATSAPP_SYSTEM_PROMPT: str = ""        # persona for WA bot; blank → DEFAULT_SYSTEM_PROMPT
 
     # Languages that get a VOICE-NOTE reply; every other language replies as text.
@@ -41,6 +44,9 @@ class Settings(BaseSettings):
 
     # ── Memory ──────────────────────────────────────────────
     SESSION_TTL_SECONDS: int = 3600         # forget a sender after this idle time
+    # Max conversation messages (user+assistant) carried into each LLM call.
+    # Applied in the pipeline so REST callers can't blow up the context window.
+    MAX_HISTORY_MESSAGES: int = 20
 
     # ── LiveKit (real-time phone/voice agent) ───────────────
     LIVEKIT_URL: str = ""                    # wss://<your-project>.livekit.cloud
@@ -49,6 +55,10 @@ class Settings(BaseSettings):
 
     # ── Service ─────────────────────────────────────────────
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    LOG_LEVEL: str = "INFO"                   # DEBUG | INFO | WARNING | ERROR
+    # Shared secret for the REST surface. Blank → endpoints are OPEN (so the
+    # built-in /demo works). When set, /voice/* requires header X-API-Key.
+    API_KEY: str = ""
     DEFAULT_SYSTEM_PROMPT: str = (
         "You are a helpful, concise voice assistant. Keep replies under 35 "
         "words, spoken plainly with no markdown."

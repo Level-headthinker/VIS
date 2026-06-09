@@ -1,7 +1,7 @@
 """Per-sender session memory — pure logic, no network."""
 import time
 
-from app.core.sessions import SessionStore
+from app.core.sessions import SeenStore, SessionStore
 
 
 def test_history_is_per_sender():
@@ -37,3 +37,25 @@ def test_ttl_eviction():
     s.append("u", "hi", "hello")
     time.sleep(0.01)
     assert s.history("u") == []
+
+
+# ── SeenStore (message-id de-dup) ────────────────────────────────────────────
+
+def test_seen_records_then_dedupes():
+    s = SeenStore()
+    assert s.seen("a") is False    # first sighting → recorded
+    assert s.seen("a") is True     # second → duplicate
+    assert s.seen("b") is False    # unrelated id is fresh
+
+
+def test_seen_empty_key_is_never_a_duplicate():
+    s = SeenStore()
+    assert s.seen("") is False
+    assert s.seen("") is False
+
+
+def test_seen_ttl_expiry():
+    s = SeenStore(ttl_seconds=0)   # entries are immediately stale
+    assert s.seen("a") is False
+    time.sleep(0.01)
+    assert s.seen("a") is False    # expired → treated as new again

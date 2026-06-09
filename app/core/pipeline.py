@@ -113,10 +113,14 @@ def _build_messages(
 ) -> list[Message]:
     system = (system_prompt or "").strip() or settings.DEFAULT_SYSTEM_PROMPT
     msgs = [Message("system", system)]
-    for m in (history or [])[-10:]:
-        msgs.append(Message(m["role"], m["content"]))
+    # Cap context here so REST callers can't blow the window; matches the
+    # server-side SessionStore cap. Skip malformed items rather than KeyError.
+    for m in (history or [])[-settings.MAX_HISTORY_MESSAGES:]:
+        role, content = m.get("role"), m.get("content")
+        if role in ("user", "assistant", "system") and content:
+            msgs.append(Message(role, content))
     # Authoritative language lock as the final system turn (closest to output).
-    msgs.append(Message("system", LANGUAGE_LOCK[language]))
+    msgs.append(Message("system", LANGUAGE_LOCK.get(language, LANGUAGE_LOCK["en"])))
     msgs.append(Message("user", user_text))
     return msgs
 
