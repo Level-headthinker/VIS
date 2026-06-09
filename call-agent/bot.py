@@ -54,12 +54,17 @@ from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
 from pipecat.services.deepgram.stt import DeepgramSTTService
 from pipecat.services.deepgram.tts import DeepgramTTSService
+from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 
 from brain import ClinicLLMService
 
-# Load .env from THIS file's folder (not the current working dir) and let it
-# override any stale values left in the shell session.
+# Make .env the SINGLE source of truth: drop any stale shell-session vars first
+# (a leftover $env:TTS_PROVIDER / ELEVENLABS_VOICE_ID was silently flipping the
+# voice to Deepgram/robotic), then load .env from THIS file's folder.
+for _k in ("TTS_PROVIDER", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
+           "STT_MODEL", "STT_LANGUAGE", "GREETING", "DEEPGRAM_TTS_VOICE"):
+    os.environ.pop(_k, None)
 load_dotenv(Path(__file__).with_name(".env"), override=True)
 
 CLINIC_URL = os.getenv("CLINIC_API_URL", "http://localhost:8000")
@@ -68,8 +73,8 @@ PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
 TEST_CALLER = os.getenv("TEST_CALLER", "923000000000")    # browser-test identity
 GREETING = os.getenv(
     "GREETING",
-    # Deepgram Aura is an English voice, so keep the greeting Roman/English.
-    "Assalam o alaikum! Thank you for calling. How can I help you today?",
+    # Roman Urdu (Sarah pronounces it more cleanly than Urdu script).
+    "Assalam o alaikum! Call karne ka shukria. Main aap ki kya madad kar sakti hoon?",
 )
 
 
@@ -93,11 +98,22 @@ def _setup_logging():
 
 
 def build_tts():
-    """Deepgram Aura TTS (English voice)."""
-    logger.info("TTS: Deepgram Aura")
+    """ElevenLabs Sarah (natural), HARDCODED so no env/shell var can flip it to the
+    robotic Deepgram voice. Falls back to Deepgram only if there's no ElevenLabs key."""
+    el_key = os.getenv("ELEVENLABS_API_KEY", "")
+    if el_key:
+        speed = float(os.getenv("TTS_SPEED", "0.9"))  # <1.0 = slower; range ~0.7–1.2
+        logger.info(f"TTS: ElevenLabs Sarah (EXAVITQu4vr4xnSDxMaL) [hardcoded, speed={speed}]")
+        return ElevenLabsTTSService(
+            api_key=el_key,
+            voice_id="EXAVITQu4vr4xnSDxMaL",      # Sarah, premade — natural, works on any plan
+            model="eleven_flash_v2_5",
+            params=ElevenLabsTTSService.InputParams(speed=speed),
+        )
+    logger.warning("No ELEVENLABS_API_KEY in .env — falling back to Deepgram (robotic)")
     return DeepgramTTSService(
         api_key=os.environ["DEEPGRAM_API_KEY"],
-        voice=os.getenv("DEEPGRAM_TTS_VOICE", "aura-2-thalia-en"),
+        voice="aura-2-thalia-en",
     )
 
 
@@ -105,8 +121,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, caller
     stt = DeepgramSTTService(
         api_key=os.environ["DEEPGRAM_API_KEY"],
         settings=DeepgramSTTService.Settings(
-            model="nova-2-general",   # nova-2 supports Urdu + code-switching
-            language=os.getenv("STT_LANGUAGE", "multi"),  # en+ur; set STT_LANGUAGE=en to force English
+            # nova-2 connects reliably (nova-3 was returning 405 on this account).
+            model="nova-2-general",
+            language="multi",
             punctuate=True,
             interim_results=True,     # snappier; the aggregator waits for VAD turn-end
         ),
