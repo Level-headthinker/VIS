@@ -17,23 +17,49 @@ import base64
 import json
 import logging
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 
 from app.config import settings
+from app.core.auth import require_api_key
 from app.core.pipeline import VoiceRequest, run_pipeline
+from app.core.ratelimit import RateLimiter
 from app.providers import get_stt, get_tts
 
 logger = logging.getLogger(__name__)
 
-
-def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
-    """Gate the endpoint when API_KEY is configured; no-op when it's blank."""
-    if settings.API_KEY and x_api_key != settings.API_KEY:
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+_limiter = RateLimiter(settings.RATE_LIMIT_PER_MINUTE)
 
 
-router = APIRouter(prefix="/voice", tags=["Voice"], dependencies=[Depends(require_api_key)])
+def rate_limit(request: Request) -> None:
+    """Per-client-IP budget so one caller can't drain provider quotas."""
+    key = request.client.host if request.client else "unknown"
+    if not _limiter.allow(key):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded; slow down")
+
+
+async def read_audio_capped(file: UploadFile) -> bytes:
+    """Read an upload in chunks, rejecting anything over MAX_AUDIO_BYTES.
+
+    A plain ``await file.read()`` would buffer an arbitrarily large body into
+    memory before we could say no.
+    """
+    limit = settings.MAX_AUDIO_BYTES
+    buf = bytearray()
+    while chunk := await file.read(64 * 1024):
+        buf += chunk
+        if len(buf) > limit:
+            raise HTTPException(
+                status_code=413, detail=f"audio too large (max {limit} bytes)"
+            )
+    return bytes(buf)
+
+
+router = APIRouter(
+    prefix="/voice",
+    tags=["Voice"],
+    dependencies=[Depends(require_api_key), Depends(rate_limit)],
+)
 
 
 @router.post("/transcribe")
@@ -41,7 +67,7 @@ async def transcribe(
     file: UploadFile = File(...),
     language: str | None = Form(None),
 ):
-    audio = await file.read()
+    audio = await read_audio_capped(file)
     try:
         result = await get_stt().transcribe(
             audio, mime_type=file.content_type or "audio/ogg", language=language
@@ -94,7 +120,7 @@ async def process(
         )
 
     req = VoiceRequest(
-        audio=await file.read(),
+        audio=await read_audio_capped(file),
         mime_type=file.content_type or "audio/ogg",
         system_prompt=system_prompt,
         history=parsed_history,

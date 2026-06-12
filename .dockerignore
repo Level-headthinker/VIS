@@ -1,0 +1,27 @@
+# Secrets must NEVER end up in an image layer (.gitignore does not apply
+# to docker build — this file does).
+.env
+call-agent/.env
+*.local
+
+# runtime artifacts
+*.log
+*.ogg
+*.mp3
+*.wav
+tmp/
+out/
+
+# dev clutter
+.git/
+.github/
+.claude/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+tests/
+scripts/
+*.md

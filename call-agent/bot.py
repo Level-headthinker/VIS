@@ -36,6 +36,7 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
+import httpx
 from dotenv import load_dotenv
 from loguru import logger
 
@@ -59,13 +60,17 @@ from pipecat.transports.base_transport import BaseTransport, TransportParams
 
 from brain import ClinicLLMService
 
-# Make .env the SINGLE source of truth: drop any stale shell-session vars first
-# (a leftover $env:TTS_PROVIDER / ELEVENLABS_VOICE_ID was silently flipping the
-# voice to Deepgram/robotic), then load .env from THIS file's folder.
-for _k in ("TTS_PROVIDER", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
-           "STT_MODEL", "STT_LANGUAGE", "GREETING", "DEEPGRAM_TTS_VOICE"):
-    os.environ.pop(_k, None)
-load_dotenv(Path(__file__).with_name(".env"), override=True)
+# Local dev: when a .env file exists next to this script, make it the SINGLE
+# source of truth — drop any stale shell-session vars first (a leftover
+# $env:TTS_PROVIDER / ELEVENLABS_VOICE_ID was silently flipping the voice to
+# Deepgram/robotic), then load it. In containers (no .env file; config arrives
+# as real environment variables) we must NOT pop anything.
+_ENV_FILE = Path(__file__).with_name(".env")
+if _ENV_FILE.exists():
+    for _k in ("TTS_PROVIDER", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL",
+               "STT_MODEL", "STT_LANGUAGE", "GREETING", "DEEPGRAM_TTS_VOICE"):
+        os.environ.pop(_k, None)
+    load_dotenv(_ENV_FILE, override=True)
 
 CLINIC_URL = os.getenv("CLINIC_API_URL", "http://localhost:8000")
 CLINIC_API_KEY = os.getenv("CLINIC_API_KEY", "")          # must match clinic VIS_API_KEY
@@ -78,16 +83,28 @@ GREETING = os.getenv(
 )
 
 
+_LOGGING_DONE = False
+
+
 def _setup_logging():
     """Clean, readable logs: hide Pipecat's DEBUG spam (ICE candidates, frame
-    links) and show the conversation lifecycle. Set LOG_LEVEL=DEBUG to see all."""
+    links) and show the conversation lifecycle. Set LOG_LEVEL=DEBUG to see all.
+
+    Runs once per process — ``bot()`` is invoked for EVERY connection, and
+    re-adding sinks each call would truncate call.log mid-session and duplicate
+    console lines.
+    """
+    global _LOGGING_DONE
+    if _LOGGING_DONE:
+        return
+    _LOGGING_DONE = True
     logger.remove()
     logger.add(
         sys.stderr,
         level=os.getenv("LOG_LEVEL", "INFO"),
         format="<green>{time:HH:mm:ss}</green> | <level>{level: <7}</level> | <level>{message}</level>",
     )
-    # Also write a clean log file (fresh each run) so it can be inspected directly.
+    # Also write a clean log file (fresh each process run) for inspection.
     logger.add(
         Path(__file__).with_name("call.log"),
         level=os.getenv("LOG_LEVEL", "INFO"),
@@ -97,29 +114,65 @@ def _setup_logging():
     )
 
 
-def build_tts():
-    """ElevenLabs Sarah (natural), HARDCODED so no env/shell var can flip it to the
-    robotic Deepgram voice. Falls back to Deepgram only if there's no ElevenLabs key."""
+def _require_env(name: str) -> str:
+    """A clear startup error beats a KeyError traceback mid-call."""
+    value = os.getenv(name, "")
+    if not value:
+        raise SystemExit(
+            f"{name} is not set — add it to call-agent/.env (or the container env)."
+        )
+    return value
+
+
+_el_key_ok: bool | None = None   # checked once per process, not per call
+
+
+async def _elevenlabs_key_ok(key: str) -> bool:
+    """Verify the key can actually do Text-to-Speech (a tiny synth). Catches dead
+    keys, missing TTS permission, exhausted quota, and account blocks (e.g. free
+    tier disabled for VPN use) so we fall back to Deepgram instead of going silent."""
+    global _el_key_ok
+    if _el_key_ok is not None:
+        return _el_key_ok
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                "https://api.elevenlabs.io/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL",
+                headers={"xi-api-key": key, "Content-Type": "application/json"},
+                json={"text": ".", "model_id": "eleven_flash_v2_5"},
+            )
+            resp.raise_for_status()
+        _el_key_ok = True
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"ElevenLabs TTS unavailable ({e}) — using Deepgram instead")
+        _el_key_ok = False
+    return _el_key_ok
+
+
+async def build_tts():
+    """ElevenLabs Sarah (natural) when the key is VALID; otherwise Deepgram, so the
+    bot is never silent. This avoids the 'writes but no audio' failure caused by an
+    expired/invalid ElevenLabs key (HTTP 401)."""
     el_key = os.getenv("ELEVENLABS_API_KEY", "")
-    if el_key:
+    if el_key and await _elevenlabs_key_ok(el_key):
         speed = float(os.getenv("TTS_SPEED", "0.9"))  # <1.0 = slower; range ~0.7–1.2
-        logger.info(f"TTS: ElevenLabs Sarah (EXAVITQu4vr4xnSDxMaL) [hardcoded, speed={speed}]")
+        logger.info(f"TTS: ElevenLabs Sarah (EXAVITQu4vr4xnSDxMaL) [speed={speed}]")
         return ElevenLabsTTSService(
             api_key=el_key,
             voice_id="EXAVITQu4vr4xnSDxMaL",      # Sarah, premade — natural, works on any plan
             model="eleven_flash_v2_5",
             params=ElevenLabsTTSService.InputParams(speed=speed),
         )
-    logger.warning("No ELEVENLABS_API_KEY in .env — falling back to Deepgram (robotic)")
+    logger.warning("TTS: Deepgram Aura — robotic but AUDIBLE (fix ELEVENLABS_API_KEY for natural voice)")
     return DeepgramTTSService(
-        api_key=os.environ["DEEPGRAM_API_KEY"],
+        api_key=_require_env("DEEPGRAM_API_KEY"),
         voice="aura-2-thalia-en",
     )
 
 
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, caller: str) -> None:
     stt = DeepgramSTTService(
-        api_key=os.environ["DEEPGRAM_API_KEY"],
+        api_key=_require_env("DEEPGRAM_API_KEY"),
         settings=DeepgramSTTService.Settings(
             # nova-2 connects reliably (nova-3 was returning 405 on this account).
             model="nova-2-general",
@@ -129,7 +182,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments, caller
         ),
     )
 
-    tts = build_tts()
+    tts = await build_tts()
 
     # The "LLM" is the clinic brain.
     llm = ClinicLLMService(

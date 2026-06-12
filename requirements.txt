@@ -9,6 +9,7 @@ python-dotenv
 # ── Providers ───────────────────────────────────────────────
 groq                    # Whisper STT + LLM
 httpx                   # Deepgram TTS + WhatsApp Cloud API calls
+redis                   # session + de-dup stores when REDIS_URL is set (multi-worker)
 
 # ── Dev / test ──────────────────────────────────────────────
 pytest

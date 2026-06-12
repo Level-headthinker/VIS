@@ -12,6 +12,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
+RUN useradd --create-home vis
+USER vis
+
 # SmallWebRTC dev/test client + WhatsApp webhook are served here.
 EXPOSE 7860
 CMD ["python", "bot.py"]

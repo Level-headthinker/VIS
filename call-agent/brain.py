@@ -124,7 +124,10 @@ class ClinicLLMService(LLMService):
             await self.push_frame(frame, direction)
 
     async def _ask_clinic(self, text: str) -> str:
-        logger.info(f"📝 heard: {text!r}")
+        # Content only at DEBUG: call transcripts are patient data and don't
+        # belong in routine production logs.
+        logger.info("📝 caller turn received")
+        logger.debug(f"heard: {text!r}")
         headers = {"X-API-Key": self._api_key} if self._api_key else {}
         payload = {
             "phone_number_id": self._phone_number_id,
@@ -142,7 +145,8 @@ class ClinicLLMService(LLMService):
             logger.error(f"❌ clinic HTTP {r.status_code}: {r.text[:200]}")
             return _FALLBACK
         reply = (r.json().get("reply") or "").strip()
-        logger.info(f"💬 reply ({ms:.0f}ms): {reply!r}")
+        logger.info(f"💬 reply ready ({ms:.0f}ms)")
+        logger.debug(f"reply: {reply!r}")
         return reply
 
     async def cleanup(self) -> None:

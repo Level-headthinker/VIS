@@ -12,9 +12,8 @@ stays identical, so only the registry entry changes.
 """
 from __future__ import annotations
 
-import httpx
-
 from app.config import settings
+from app.core.http import post_with_retry
 from app.providers.base import Audio, TTSProvider
 
 _SPEAK_URL = "https://api.deepgram.com/v1/speak"
@@ -41,15 +40,14 @@ class DeepgramTTS(TTSProvider):
         else:
             params = {"model": model, "encoding": "mp3"}
             mime = "audio/mpeg"
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(
-                _SPEAK_URL,
-                params=params,
-                headers={
-                    "Authorization": f"Token {self._api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={"text": text},
-            )
+        resp = await post_with_retry(
+            _SPEAK_URL,
+            params=params,
+            headers={
+                "Authorization": f"Token {self._api_key}",
+                "Content-Type": "application/json",
+            },
+            json={"text": text},
+        )
         resp.raise_for_status()
         return Audio(data=resp.content, mime_type=mime)

@@ -46,6 +46,7 @@ class VoiceResult:
 
 async def run_pipeline(req: VoiceRequest) -> VoiceResult:
     timings: dict[str, float] = {}
+    t0 = time.perf_counter()
 
     # 1 ── STT ───────────────────────────────────────────────
     t = time.perf_counter()
@@ -65,6 +66,15 @@ async def run_pipeline(req: VoiceRequest) -> VoiceResult:
 
     # 2 ── language ──────────────────────────────────────────
     language = req.force_language or detect_language(text)
+    # The keyword detector misses short Roman-Urdu messages ("acha theek").
+    # Whisper heard the actual speech, so when it says Urdu but the transcript
+    # is Latin-script, trust it and reply in Roman Urdu.
+    if (
+        not req.force_language
+        and language == "en"
+        and (transcript.language or "").lower().startswith("ur")
+    ):
+        language = "ur-roman"
 
     # 3 ── LLM ───────────────────────────────────────────────
     t = time.perf_counter()
@@ -90,7 +100,7 @@ async def run_pipeline(req: VoiceRequest) -> VoiceResult:
         out.audio = audio.data
         out.audio_mime = audio.mime_type
 
-    timings["total"] = sum(timings.values())
+    timings["total"] = _ms(t0)   # wall clock, not just the summed stages
     return out
 
 
@@ -115,9 +125,11 @@ def _build_messages(
     msgs = [Message("system", system)]
     # Cap context here so REST callers can't blow the window; matches the
     # server-side SessionStore cap. Skip malformed items rather than KeyError.
+    # Only user/assistant survive: a "system" turn in caller-supplied history
+    # would override the persona and language lock (prompt injection).
     for m in (history or [])[-settings.MAX_HISTORY_MESSAGES:]:
         role, content = m.get("role"), m.get("content")
-        if role in ("user", "assistant", "system") and content:
+        if role in ("user", "assistant") and content:
             msgs.append(Message(role, content))
     # Authoritative language lock as the final system turn (closest to output).
     msgs.append(Message("system", LANGUAGE_LOCK.get(language, LANGUAGE_LOCK["en"])))
